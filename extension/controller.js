@@ -1,0 +1,370 @@
+(() => {
+  const captions = globalThis.floatingSubtitles;
+  const ui = globalThis.floatingSubtitleWindow;
+  const preferences = { mode: "both", size: 24 };
+  const languages = ["zh", "en"];
+  const mediaEvents = ["timeupdate", "seeked", "seeking", "play", "pause", "ended", "loadedmetadata"];
+  const requests = new Map();
+  let session;
+  let opening = false;
+  const launcher = ui.launchButton(toggleWindow);
+
+  function videoId() {
+    return location.pathname === "/watch" ? new URLSearchParams(location.search).get("v") : null;
+  }
+
+  function request(type, id, extra = {}) {
+    return new Promise((resolve) => {
+      const nonce = crypto.randomUUID();
+      const timeout = setTimeout(() => {
+        requests.delete(nonce);
+        resolve(null);
+      }, type === "state" ? 500 : 5200);
+      requests.set(nonce, (result) => {
+        clearTimeout(timeout);
+        resolve(result);
+      });
+      document.dispatchEvent(new CustomEvent("yt-subtitle-window:request", {
+        detail: JSON.stringify({ type, nonce, videoId: id, ...extra }),
+      }));
+    });
+  }
+
+  document.addEventListener("yt-subtitle-window:reply", (event) => {
+    let message;
+    try { message = JSON.parse(event.detail); } catch { return; }
+    const resolve = requests.get(message?.nonce);
+    if (!resolve) return;
+    requests.delete(message.nonce);
+    resolve(message.result);
+  });
+
+  async function toggleWindow() {
+    if (session) {
+      session.pip.close();
+      return;
+    }
+    if (opening || !videoId()) return;
+    launcher.message("");
+    if (!window.documentPictureInPicture) {
+      launcher.message("当前浏览器无法打开字幕浮窗，请使用最新版桌面 Chrome 或 Edge。");
+      return;
+    }
+
+    opening = true;
+    let pip;
+    try {
+      // Request the window directly from the user's click to retain browser activation.
+      pip = await window.documentPictureInPicture.requestWindow({ width: 590, height: 195 });
+      const current = { pip, id: null, video: null, tracks: null, timer: null };
+      current.view = ui.view(pip, preferences, {
+        mode: (mode) => { preferences.mode = mode; render(current); },
+        font: (change) => {
+          preferences.size = Math.max(14, Math.min(48, preferences.size + change));
+          current.view.font(preferences.size);
+        },
+        playback: () => {
+          const video = current.video;
+          if (!video) return;
+          if (video.paused) video.play().catch(() => {});
+          else video.pause();
+        },
+        translate: () => enableTranslator(current),
+      });
+      session = current;
+      launcher.active(true);
+      current.view.font(preferences.size);
+      pip.addEventListener("pagehide", () => closeSession(current), { once: true });
+      current.timer = setInterval(() => sync(current), 650);
+      sync(current);
+    } catch {
+      if (session && session.pip === pip) closeSession(session);
+      pip?.close();
+      launcher.message("浮窗打开失败。请退出视频全屏，然后再点一次「字幕浮窗」。");
+    } finally {
+      opening = false;
+    }
+  }
+
+  function bindVideo(current, video) {
+    if (current.video === video) return;
+    if (current.video) {
+      mediaEvents.forEach((event) => current.video.removeEventListener(event, current.onMedia));
+    }
+    current.video = video;
+    if (video) {
+      current.onMedia = () => render(current);
+      mediaEvents.forEach((event) => video.addEventListener(event, current.onMedia));
+    }
+  }
+
+  function closeSession(current) {
+    if (session !== current) return;
+    session = null;
+    clearInterval(current.timer);
+    bindVideo(current, null);
+    current.tracks?.translator?.destroy();
+    launcher.active(false);
+  }
+
+  function newTracks() {
+    return {
+      metadata: null,
+      cues: { zh: [], en: [] },
+      attempted: { zh: new Set(), en: new Set() },
+      busy: { zh: false, en: false },
+      ready: false,
+      probing: false,
+      lastProbe: -Infinity,
+      started: performance.now(),
+      retryAt: 0,
+      ccButton: null,
+      translator: null,
+      translationPair: "",
+      translationStatus: "",
+      translating: false,
+      translations: new Map(),
+      availability: new Map(),
+    };
+  }
+
+  function sync(current, force = false) {
+    if (session !== current || current.pip.closed) return;
+    const id = videoId();
+    if (current.id !== id || !current.tracks) {
+      current.tracks?.translator?.destroy();
+      current.id = id;
+      current.tracks = newTracks();
+    }
+    const player = id ? document.getElementById("movie_player") : null;
+    bindVideo(current, player?.querySelector("video.html5-main-video, video") ?? null);
+    const trackState = current.tracks;
+    const cc = player?.querySelector(".ytp-subtitles-button");
+    const ad = player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting");
+    if (cc && current.video && !ad && trackState.ccButton !== cc && !cc.disabled &&
+      cc.getAttribute("aria-disabled") !== "true" && cc.getAttribute("aria-pressed") === "false") {
+      trackState.ccButton = cc;
+      cc.click();
+    }
+    if (id && !trackState.probing && (force || performance.now() - trackState.lastProbe >= 2400)) {
+      probe(current, id, trackState);
+    }
+    render(current);
+  }
+
+  function isCurrent(current, id, trackState) {
+    return session === current && videoId() === id && current.tracks === trackState;
+  }
+
+  async function probe(current, id, trackState) {
+    trackState.probing = true;
+    trackState.lastProbe = performance.now();
+    try {
+      const metadata = await request("state", id);
+      if (!metadata || metadata.id !== id || !isCurrent(current, id, trackState)) return;
+      trackState.metadata = metadata;
+      // Give the player's own CC request time to complete before loading extra tracks.
+      if (!metadata.sawPlayerRequest && performance.now() - trackState.started < 1300) return;
+      const load = (language) => loadTrack(current, id, trackState, language, metadata.urls[language]);
+      // Live captions can grow or be delivered a few words at a time. Follow
+      // the player display for those instead of caching an incomplete track.
+      if (!metadata.isLive) await Promise.all(languages.map(load));
+      trackState.ready = true;
+    } finally {
+      trackState.probing = false;
+      if (isCurrent(current, id, trackState)) render(current);
+    }
+  }
+
+  async function loadTrack(current, id, trackState, language, urls) {
+    if (trackState.cues[language].length || trackState.busy[language] ||
+      performance.now() < trackState.retryAt) return;
+    const attempted = trackState.attempted[language];
+    const pending = urls.filter((url) => !attempted.has(url));
+    if (!pending.length) return;
+    trackState.busy[language] = true;
+    try {
+      for (const url of pending) {
+        if (!isCurrent(current, id, trackState) || performance.now() < trackState.retryAt) return;
+        const result = await request("track", id, { url, language });
+        if (!isCurrent(current, id, trackState)) return;
+        if (result?.status === 429) {
+          trackState.retryAt = performance.now() + 60000;
+          return;
+        }
+        attempted.add(url);
+        const cues = captions.parse(result?.body);
+        if (cues.length) {
+          trackState.cues[language] = cues;
+          render(current);
+          return;
+        }
+      }
+    } finally {
+      trackState.busy[language] = false;
+    }
+  }
+
+  function displayedCaption(current) {
+    const player = current.video?.closest("#movie_player");
+    const dom = [...(player?.querySelectorAll(".ytp-caption-segment") ?? [])];
+    if (dom.length) {
+      const text = captions.normalize(dom.map((node) => node.textContent).join(" "));
+      if (text) {
+        return { text, language: captions.languageOf(text, current.tracks.metadata?.displayedLanguage) };
+      }
+    }
+    for (const track of current.video?.textTracks ?? []) {
+      const text = captions.normalize([...(track.activeCues ?? [])].map((cue) => cue.text).join(" "));
+      if (text) return { text, language: captions.languageOf(text, track.language) };
+    }
+    return { text: "", language: "" };
+  }
+
+  function translationPair(trackState, text) {
+    const modes = preferences.mode === "both" ? languages : [preferences.mode];
+    if (text.en && !text.zh && !trackState.cues.zh.length && modes.includes("zh")) return "en|zh";
+    if (text.zh && !text.en && !trackState.cues.en.length && modes.includes("en")) return "zh|en";
+    return "";
+  }
+
+  function translatorOptions(pair) {
+    const [sourceLanguage, targetLanguage] = pair.split("|");
+    return { sourceLanguage, targetLanguage };
+  }
+
+  function checkTranslation(current, trackState, pair) {
+    if (!pair || !window.Translator || trackState.availability.has(pair)) return;
+    trackState.availability.set(pair, "checking");
+    window.Translator.availability(translatorOptions(pair))
+      .then((value) => trackState.availability.set(pair, value))
+      .catch(() => trackState.availability.set(pair, "unavailable"))
+      .finally(() => render(current));
+  }
+
+  async function enableTranslator(current) {
+    const trackState = current.tracks;
+    const pair = trackState.offeredPair;
+    if (!pair || trackState.translationStatus || !window.Translator) return;
+    const id = current.id;
+    trackState.translationStatus = "正在准备浏览器翻译…";
+    render(current);
+    try {
+      const translator = await window.Translator.create(translatorOptions(pair));
+      if (!isCurrent(current, id, trackState)) {
+        translator.destroy();
+        return;
+      }
+      trackState.translator?.destroy();
+      trackState.translator = translator;
+      trackState.translationPair = pair;
+      trackState.translations.clear();
+    } catch {
+      trackState.availability.set(pair, "unavailable");
+      trackState.translationError = "浏览器翻译暂不可用";
+    } finally {
+      trackState.translationStatus = "";
+      if (isCurrent(current, id, trackState)) render(current);
+    }
+  }
+
+  function translatedCaption(current, trackState, source) {
+    const cache = trackState.translations;
+    if (cache.has(source)) return cache.get(source);
+    if (trackState.translating) return "";
+    trackState.translating = true;
+    const translator = trackState.translator;
+    translator.translate(source).then((text) => {
+      if (translator !== trackState.translator) return;
+      cache.set(source, captions.normalize(text));
+      if (cache.size > 200) cache.delete(cache.keys().next().value);
+    }).catch(() => {
+      if (translator === trackState.translator) {
+        cache.set(source, "");
+        if (cache.size > 200) cache.delete(cache.keys().next().value);
+      }
+    }).finally(() => {
+      trackState.translating = false;
+      if (isCurrent(current, current.id, trackState)) render(current);
+    });
+    return "";
+  }
+
+  function render(current) {
+    if (session !== current || current.pip.closed || !current.tracks) return;
+    const trackState = current.tracks;
+    const hasVideo = Boolean(current.video);
+    const player = current.video?.closest("#movie_player");
+    const ad = player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting");
+    const text = { zh: "", en: "" };
+    let status = "";
+    let hint = "当前没有字幕";
+    let offerTranslation = false;
+    trackState.offeredPair = "";
+
+    if (!hasVideo) {
+      hint = current.id ? "正在连接视频…" : "打开一个 YouTube 视频后，字幕会自动跟随。";
+    } else if (ad) {
+      hint = "广告播放结束后会继续显示字幕。";
+    } else {
+      for (const language of languages) text[language] = captions.at(trackState.cues[language], current.video.currentTime);
+      const displayed = displayedCaption(current);
+      if (languages.includes(displayed.language) && !trackState.cues[displayed.language].length) {
+        text[displayed.language] = displayed.text;
+      }
+      const pair = translationPair(trackState, text);
+      const nativeLoading = trackState.busy.zh || trackState.busy.en ||
+        (!trackState.ready && performance.now() - trackState.started < 4500);
+      if (pair && trackState.translator && pair === trackState.translationPair) {
+        const [source, target] = pair.split("|");
+        text[target] = translatedCaption(current, trackState, text[source]);
+        status = "浏览器翻译";
+      } else if (pair && !nativeLoading) {
+        checkTranslation(current, trackState, pair);
+        offerTranslation = !trackState.translationStatus &&
+          ["available", "downloadable", "downloading"].includes(trackState.availability.get(pair));
+        if (offerTranslation) trackState.offeredPair = pair;
+        status = pair.endsWith("|zh") ? "当前只有英文字幕" : "当前只有中文字幕";
+      }
+
+      if (nativeLoading) hint = "正在读取 YouTube 字幕…";
+      else if (trackState.metadata?.subtitlesKnown && !trackState.metadata.hasSubtitles && !displayed.text) {
+        hint = "这个视频没有可用字幕。";
+      } else if (pair && preferences.mode !== "both" && !text[preferences.mode]) {
+        hint = preferences.mode === "zh" ? "正在等待中文字幕" : "正在等待英文字幕";
+      } else if (!trackState.cues.zh.length && !trackState.cues.en.length && !displayed.text) {
+        hint = performance.now() < trackState.retryAt
+          ? "YouTube 暂时限制了字幕加载，请稍等。"
+          : "等待字幕。可以在播放器中打开 CC。";
+      }
+      if (displayed.text && !languages.includes(displayed.language) && !text.zh && !text.en && !nativeLoading) {
+        hint = "请在 YouTube 字幕设置中选择中文、英文或自动翻译。";
+      }
+      status = trackState.translationStatus || trackState.translationError || status;
+    }
+
+    current.view.render({
+      chinese: text.zh,
+      english: text.en,
+      hint,
+      status: status || (current.video?.paused ? "已暂停" : ""),
+      title: trackState.metadata?.title ?? "",
+      mode: preferences.mode,
+      paused: current.video?.paused ?? true,
+      hasVideo,
+      offerTranslation,
+    });
+  }
+
+  function navigate() {
+    launcher.show(Boolean(videoId()));
+    launcher.message("");
+    if (session) sync(session, true);
+  }
+  document.addEventListener("yt-navigate-finish", navigate);
+  window.addEventListener("popstate", navigate);
+  document.addEventListener("yt-subtitle-window:caption-request", () => {
+    if (session) sync(session, true);
+  });
+  navigate();
+})();

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "YouTube 字幕浮窗",
+  "version": "1.0.0",
+  "description": "把 YouTube 的中英文字幕放进可置顶的小窗，切到其他应用也能继续看。",
+  "minimum_chrome_version": "120",
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["youtube.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["captions.js", "window.js", "controller.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
