@@ -8,7 +8,7 @@ const extension = join(__dirname, "..", "extension");
 const manifest = JSON.parse(readFileSync(join(extension, "manifest.json"), "utf8"));
 const context = vm.createContext({});
 vm.runInContext(readFileSync(join(extension, "captions.js"), "utf8"), context);
-const { parse, at } = context.floatingSubtitles;
+const { parse, at, fromOverlay, fromTextTrack } = context.floatingSubtitles;
 
 test("the extension loads on Bilibili video pages", () => {
   const patterns = manifest.content_scripts
@@ -50,4 +50,26 @@ test("YouTube JSON3 still uses milliseconds", () => {
   ] }));
   assert.equal(at(cues, 1.3), "Hello");
   assert.equal(at(cues, 2.25), "");
+});
+
+test("visible translated cues retain separate Chinese and English lines", () => {
+  const line = (innerText, masked = false) => ({
+    innerText, lang: "", matches: () => masked, checkVisibility: () => true,
+  });
+  const source = line("In the summer of 2025.");
+  const translation = line("2025 年夏天。");
+  const cues = fromOverlay({ querySelectorAll: () => [source, translation] });
+  assert.equal(cues.en, "In the summer of 2025.");
+  assert.equal(cues.zh, "2025 年夏天。");
+
+  const masked = fromOverlay({ querySelectorAll: () => [source, line("隐藏字幕。", true)] });
+  assert.equal(masked.zh, "");
+});
+
+test("a bilingual browser subtitle track keeps both languages despite single-language metadata", () => {
+  const result = fromTextTrack({ language: "zh-CN", activeCues: [
+    { text: "In the summer of 2025.\n2025 年夏天。" },
+  ] });
+  assert.equal(result.en, "In the summer of 2025.");
+  assert.equal(result.zh, "2025 年夏天。");
 });

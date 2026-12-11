@@ -27,6 +27,9 @@
     videoSelector: "video.html5-main-video, video",
     captionSelector: ".ytp-caption-segment",
     captionButton: ".ytp-subtitles-button",
+    captionOverlay: () => document.getElementById("immersive-translate-caption-window")?.shadowRoot ?? null,
+    captionTracks: (video) => [...(video?.textTracks ?? [])]
+      .filter((track) => track.mode === "showing" && ["subtitles", "captions"].includes(track.kind)),
     ad: (player) => player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting"),
     stateTimeout: 500,
     subtitleHelp: "等待字幕。可以在播放器中打开 CC。",

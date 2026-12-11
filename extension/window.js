@@ -169,7 +169,8 @@
     }
 
     const header = create("header");
-    const title = create("span", "字幕浮窗", { class: "title" });
+    const version = chrome.runtime.getManifest().version;
+    const title = create("span", `字幕浮窗 v${version}`, { class: "title" });
     const controls = create("div", "", { class: "controls" });
     const mode = create("select", "", { "aria-label": "字幕语言", title: "字幕语言" });
     for (const [value, label] of [["both", "中英双语"], ["zh", "仅中文"], ["en", "仅英文"]]) {

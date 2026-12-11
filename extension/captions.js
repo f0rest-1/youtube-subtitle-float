@@ -84,5 +84,33 @@
     return "";
   }
 
-  globalThis.floatingSubtitles = { parse, at, normalize, languageOf };
+  function fromOverlay(root) {
+    const captions = { zh: "", en: "" };
+    for (const line of root.querySelectorAll(".imt-captions-text :is(.source-cue, .target-cue)")) {
+      if (line.matches(".imt-translation-style-mask:not(.imt-learning-revealed)") ||
+        !line.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const text = normalize(line.innerText);
+      const language = languageOf(text, line.lang);
+      if ((language === "zh" || language === "en") && !captions[language]) {
+        captions[language] = text;
+      }
+    }
+    return captions;
+  }
+
+  function fromTextTrack(track) {
+    const lines = { zh: new Set(), en: new Set() };
+    for (const cue of track.activeCues ?? []) {
+      const text = cue.getCueAsHTML?.().textContent ?? cue.text ?? "";
+      for (const part of text.split(/\r?\n/)) {
+        const line = normalize(part);
+        if (!line) continue;
+        const language = languageOf(line) || languageOf(line, track.language);
+        if (language === "zh" || language === "en") lines[language].add(line);
+      }
+    }
+    return { zh: [...lines.zh].join(" "), en: [...lines.en].join(" ") };
+  }
+
+  globalThis.floatingSubtitles = { parse, at, normalize, languageOf, fromOverlay, fromTextTrack };
 })();

@@ -90,6 +90,7 @@
       mediaEvents.forEach((event) => current.video.removeEventListener(event, current.onMedia));
     }
     current.video = video;
+    current.bilingualTrack = null;
     if (video) {
       current.onMedia = () => render(current);
       mediaEvents.forEach((event) => video.addEventListener(event, current.onMedia));
@@ -101,8 +102,34 @@
     session = null;
     clearInterval(current.timer);
     bindVideo(current, null);
+    current.overlayObserver?.disconnect();
     current.tracks?.translator?.destroy();
     launcher.active(false);
+  }
+
+  function bindOverlay(current, root) {
+    if (current.overlay === root) return;
+    current.overlayObserver?.disconnect();
+    current.overlay = root;
+    if (!root) return;
+    current.overlayObserver = new MutationObserver(() => render(current));
+    current.overlayObserver.observe(root, {
+      childList: true, subtree: true, characterData: true,
+      attributeFilter: ["class", "hidden", "style", "lang"],
+    });
+  }
+
+  function mirroredCaptions(current) {
+    if (current.overlay) return captions.fromOverlay(current.overlay);
+    for (const track of site.captionTracks?.(current.video) ?? []) {
+      const lines = captions.fromTextTrack(track);
+      if (track === current.bilingualTrack || /^(Immersive Translate|沉浸式翻译)$/i.test(track.label) ||
+        (lines.zh && lines.en)) {
+        current.bilingualTrack = track;
+        return lines;
+      }
+    }
+    return null;
   }
 
   function newTracks() {
@@ -133,21 +160,25 @@
       current.tracks?.translator?.destroy();
       current.id = id;
       current.tracks = newTracks();
+      current.bilingualTrack = null;
     }
     const player = id ? site.player() : null;
     current.player = player;
     const element = player?.querySelector(site.videoSelector);
     const media = element?.shadowRoot?.querySelector("video") ?? element;
     bindVideo(current, typeof media?.play === "function" ? media : null);
+    bindOverlay(current, id ? site.captionOverlay?.() ?? null : null);
+    const mirrored = mirroredCaptions(current);
     const trackState = current.tracks;
     const cc = site.captionButton ? player?.querySelector(site.captionButton) : null;
     const ad = site.ad(player);
-    if (cc && current.video && !ad && trackState.ccButton !== cc && !cc.disabled &&
+    if (cc && current.video && !mirrored && !ad && trackState.ccButton !== cc && !cc.disabled &&
       cc.getAttribute("aria-disabled") !== "true" && cc.getAttribute("aria-pressed") === "false") {
       trackState.ccButton = cc;
       cc.click();
     }
-    if (id && !trackState.probing && (force || performance.now() - trackState.lastProbe >= 2400)) {
+    if (id && !mirrored && !trackState.probing &&
+      (force || performance.now() - trackState.lastProbe >= 2400)) {
       probe(current, id, trackState);
     }
     render(current);
@@ -186,7 +217,8 @@
     trackState.busy[language] = true;
     try {
       for (const url of pending) {
-        if (!isCurrent(current, id, trackState) || performance.now() < trackState.retryAt) return;
+        if (!isCurrent(current, id, trackState) || performance.now() < trackState.retryAt ||
+          site.captionOverlay?.() || mirroredCaptions(current)) return;
         const result = await request("track", id, { url, language });
         if (!isCurrent(current, id, trackState)) return;
         if (result?.status === 429) {
@@ -295,7 +327,8 @@
     const trackState = current.tracks;
     const hasVideo = Boolean(current.video);
     const ad = site.ad(current.player);
-    const text = { zh: "", en: "" };
+    const mirrored = hasVideo && !ad ? mirroredCaptions(current) : null;
+    const text = mirrored ?? { zh: "", en: "" };
     let status = "";
     let hint = "当前没有字幕";
     let offerTranslation = false;
@@ -306,14 +339,16 @@
     } else if (ad) {
       hint = "广告播放结束后会继续显示字幕。";
     } else {
-      for (const language of languages) text[language] = captions.at(trackState.cues[language], current.video.currentTime);
-      const displayed = displayedCaption(current);
+      const displayed = mirrored ? { text: "", language: "" } : displayedCaption(current);
+      if (!mirrored) {
+        for (const language of languages) text[language] = captions.at(trackState.cues[language], current.video.currentTime);
+      }
       if (languages.includes(displayed.language) && !trackState.cues[displayed.language].length) {
         text[displayed.language] = displayed.text;
       }
-      const pair = translationPair(trackState, text);
-      const nativeLoading = trackState.busy.zh || trackState.busy.en ||
-        (!trackState.ready && performance.now() - trackState.started < 4500);
+      const pair = mirrored ? "" : translationPair(trackState, text);
+      const nativeLoading = !mirrored && (trackState.busy.zh || trackState.busy.en ||
+        (!trackState.ready && performance.now() - trackState.started < 4500));
       if (pair && trackState.translator && pair === trackState.translationPair) {
         const [source, target] = pair.split("|");
         text[target] = translatedCaption(current, trackState, text[source]);
@@ -326,7 +361,8 @@
         status = pair.endsWith("|zh") ? "当前只有英文字幕" : "当前只有中文字幕";
       }
 
-      if (nativeLoading) hint = `正在读取 ${site.name} 字幕…`;
+      if (mirrored) hint = "当前没有字幕";
+      else if (nativeLoading) hint = `正在读取 ${site.name} 字幕…`;
       else if (trackState.metadata?.notice) {
         hint = trackState.metadata.notice;
       }
@@ -342,7 +378,7 @@
       if (displayed.text && !languages.includes(displayed.language) && !text.zh && !text.en && !nativeLoading) {
         hint = site.languageHelp;
       }
-      status = trackState.translationStatus || trackState.translationError || status;
+      if (!mirrored) status = trackState.translationStatus || trackState.translationError || status;
     }
 
     current.view.render({

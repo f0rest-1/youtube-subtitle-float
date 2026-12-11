@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "字幕浮窗 · YouTube 与 B 站",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "把 YouTube 和哔哩哔哩的中英文字幕放进置顶小窗，切到其他应用也能继续看。",
   "minimum_chrome_version": "120",
   "content_scripts": [
