@@ -1,6 +1,8 @@
 (() => {
   const captions = globalThis.floatingSubtitles;
   const ui = globalThis.floatingSubtitleWindow;
+  const site = globalThis.floatingSubtitleSite;
+  const videoId = site.videoId;
   const preferences = { mode: "both", size: 24 };
   const languages = ["zh", "en"];
   const mediaEvents = ["timeupdate", "seeked", "seeking", "play", "pause", "ended", "loadedmetadata"];
@@ -9,17 +11,13 @@
   let opening = false;
   const launcher = ui.launchButton(toggleWindow);
 
-  function videoId() {
-    return location.pathname === "/watch" ? new URLSearchParams(location.search).get("v") : null;
-  }
-
   function request(type, id, extra = {}) {
     return new Promise((resolve) => {
       const nonce = crypto.randomUUID();
       const timeout = setTimeout(() => {
         requests.delete(nonce);
         resolve(null);
-      }, type === "state" ? 500 : 5200);
+      }, type === "state" ? site.stateTimeout : 5200);
       requests.set(nonce, (result) => {
         clearTimeout(timeout);
         resolve(result);
@@ -66,7 +64,7 @@
         playback: () => {
           const video = current.video;
           if (!video) return;
-          if (video.paused) video.play().catch(() => {});
+          if (video.paused) video.play()?.catch(() => {});
           else video.pause();
         },
         translate: () => enableTranslator(current),
@@ -136,11 +134,14 @@
       current.id = id;
       current.tracks = newTracks();
     }
-    const player = id ? document.getElementById("movie_player") : null;
-    bindVideo(current, player?.querySelector("video.html5-main-video, video") ?? null);
+    const player = id ? site.player() : null;
+    current.player = player;
+    const element = player?.querySelector(site.videoSelector);
+    const media = element?.shadowRoot?.querySelector("video") ?? element;
+    bindVideo(current, typeof media?.play === "function" ? media : null);
     const trackState = current.tracks;
-    const cc = player?.querySelector(".ytp-subtitles-button");
-    const ad = player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting");
+    const cc = site.captionButton ? player?.querySelector(site.captionButton) : null;
+    const ad = site.ad(player);
     if (cc && current.video && !ad && trackState.ccButton !== cc && !cc.disabled &&
       cc.getAttribute("aria-disabled") !== "true" && cc.getAttribute("aria-pressed") === "false") {
       trackState.ccButton = cc;
@@ -206,8 +207,7 @@
   }
 
   function displayedCaption(current) {
-    const player = current.video?.closest("#movie_player");
-    const dom = [...(player?.querySelectorAll(".ytp-caption-segment") ?? [])];
+    const dom = [...(current.player?.querySelectorAll(site.captionSelector) ?? [])];
     if (dom.length) {
       const text = captions.normalize(dom.map((node) => node.textContent).join(" "));
       if (text) {
@@ -294,8 +294,7 @@
     if (session !== current || current.pip.closed || !current.tracks) return;
     const trackState = current.tracks;
     const hasVideo = Boolean(current.video);
-    const player = current.video?.closest("#movie_player");
-    const ad = player?.classList.contains("ad-showing") || player?.classList.contains("ad-interrupting");
+    const ad = site.ad(current.player);
     const text = { zh: "", en: "" };
     let status = "";
     let hint = "当前没有字幕";
@@ -303,7 +302,7 @@
     trackState.offeredPair = "";
 
     if (!hasVideo) {
-      hint = current.id ? "正在连接视频…" : "打开一个 YouTube 视频后，字幕会自动跟随。";
+      hint = current.id ? "正在连接视频…" : `打开一个${site.name}视频后，字幕会自动跟随。`;
     } else if (ad) {
       hint = "广告播放结束后会继续显示字幕。";
     } else {
@@ -327,18 +326,21 @@
         status = pair.endsWith("|zh") ? "当前只有英文字幕" : "当前只有中文字幕";
       }
 
-      if (nativeLoading) hint = "正在读取 YouTube 字幕…";
+      if (nativeLoading) hint = `正在读取 ${site.name} 字幕…`;
+      else if (trackState.metadata?.notice) {
+        hint = trackState.metadata.notice;
+      }
       else if (trackState.metadata?.subtitlesKnown && !trackState.metadata.hasSubtitles && !displayed.text) {
         hint = "这个视频没有可用字幕。";
       } else if (pair && preferences.mode !== "both" && !text[preferences.mode]) {
         hint = preferences.mode === "zh" ? "正在等待中文字幕" : "正在等待英文字幕";
       } else if (!trackState.cues.zh.length && !trackState.cues.en.length && !displayed.text) {
         hint = performance.now() < trackState.retryAt
-          ? "YouTube 暂时限制了字幕加载，请稍等。"
-          : "等待字幕。可以在播放器中打开 CC。";
+          ? `${site.name} 暂时限制了字幕加载，请稍等。`
+          : site.subtitleHelp;
       }
       if (displayed.text && !languages.includes(displayed.language) && !text.zh && !text.en && !nativeLoading) {
-        hint = "请在 YouTube 字幕设置中选择中文、英文或自动翻译。";
+        hint = site.languageHelp;
       }
       status = trackState.translationStatus || trackState.translationError || status;
     }
@@ -356,8 +358,10 @@
     });
   }
 
+  let lastPage;
   function navigate() {
-    launcher.show(Boolean(videoId()));
+    lastPage = videoId();
+    launcher.show(Boolean(lastPage));
     launcher.message("");
     if (session) sync(session, true);
   }
@@ -367,4 +371,8 @@
     if (session) sync(session, true);
   });
   navigate();
+  if (site.videoDetails) {
+    // Bilibili can change the selected part with history.replaceState.
+    setInterval(() => { if (videoId() !== lastPage) navigate(); }, 900);
+  }
 })();

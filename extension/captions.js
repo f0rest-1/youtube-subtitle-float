@@ -8,13 +8,19 @@
     let cues;
     if (source.startsWith("{")) {
       try {
-        const events = JSON.parse(source).events ?? [];
-        cues = events.filter((event) => event.segs?.length).map((event) => ({
-          start: Number(event.tStartMs) / 1000,
-          duration: Number(event.dDurationMs) / 1000,
-          text: event.segs.map((segment) => segment.utf8 ?? "").join(""),
-          append: Boolean(event.aAppend),
-        }));
+        const data = JSON.parse(source);
+        if (Array.isArray(data.body)) {
+          cues = data.body.filter((cue) => Number.isFinite(cue?.from) &&
+            Number.isFinite(cue.to) && cue.to > cue.from && typeof cue.content === "string")
+            .map((cue) => ({ start: cue.from, duration: cue.to - cue.from, text: cue.content }));
+        } else {
+          cues = (data.events ?? []).filter((event) => event.segs?.length).map((event) => ({
+            start: Number(event.tStartMs) / 1000,
+            duration: Number(event.dDurationMs) / 1000,
+            text: event.segs.map((segment) => segment.utf8 ?? "").join(""),
+            append: Boolean(event.aAppend),
+          }));
+        }
       } catch {
         return [];
       }

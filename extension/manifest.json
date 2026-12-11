@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "YouTube 字幕浮窗",
-  "version": "1.0.0",
-  "description": "把 YouTube 的中英文字幕放进可置顶的小窗，切到其他应用也能继续看。",
+  "name": "字幕浮窗 · YouTube 与 B 站",
+  "version": "1.1.0",
+  "description": "把 YouTube 和哔哩哔哩的中英文字幕放进置顶小窗，切到其他应用也能继续看。",
   "minimum_chrome_version": "120",
   "content_scripts": [
     {
@@ -12,8 +12,14 @@
       "run_at": "document_start"
     },
     {
-      "matches": ["https://www.youtube.com/*"],
-      "js": ["captions.js", "window.js", "controller.js"],
+      "matches": ["https://www.bilibili.com/video/*"],
+      "js": ["site.js", "bilibili.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.youtube.com/*", "https://www.bilibili.com/video/*"],
+      "js": ["site.js", "captions.js", "window.js", "controller.js"],
       "run_at": "document_idle"
     }
   ]
