@@ -54,7 +54,7 @@
     try {
       // Request the window directly from the user's click to retain browser activation.
       pip = await window.documentPictureInPicture.requestWindow({ width: 590, height: 195 });
-      const current = { pip, id: null, video: null, tracks: null, timer: null };
+      const current = { pip, id: null, video: null, tracks: null, timer: null, opacity: 100, desiredOpacity: 100, compact: false };
       current.view = ui.view(pip, preferences, {
         mode: (mode) => { preferences.mode = mode; render(current); },
         font: (change) => {
@@ -68,11 +68,16 @@
           else video.pause();
         },
         translate: () => enableTranslator(current),
+        opacity: (change) => changeOpacity(current, change),
+        compact: (enabled) => setCompact(current, enabled ?? !current.compact),
       });
       session = current;
       launcher.active(true);
       current.view.font(preferences.size);
       pip.addEventListener("pagehide", () => closeSession(current), { once: true });
+      pip.addEventListener("resize", () => {
+        if (current.compact) setCompact(current, true);
+      });
       current.timer = setInterval(() => sync(current), 650);
       sync(current);
     } catch {
@@ -81,6 +86,67 @@
       launcher.message("浮窗打开失败。请退出视频全屏，然后再点一次「字幕浮窗」。");
     } finally {
       opening = false;
+    }
+  }
+
+  function sendWindowChange(current, params) {
+    return chrome.runtime.sendMessage({
+      title: document.title.slice(0, 511),
+      width: current.pip.outerWidth,
+      height: current.pip.outerHeight,
+      ...params,
+    }).catch(() => ({ ok: false, error: "host" }));
+  }
+
+  async function setCompact(current, enabled) {
+    if (session !== current || current.pip.closed || current.updatingCompact) return;
+    current.updatingCompact = true;
+    try {
+      const result = await sendWindowChange(current, {
+        type: "subtitle-window-compact",
+        compact: enabled,
+        innerWidth: current.pip.innerWidth,
+        innerHeight: current.pip.innerHeight,
+      });
+      if (session !== current || current.pip.closed) return;
+      if (!result?.ok) {
+        current.view.opacity(current.opacity, result?.error === "setup"
+          ? "请先运行「字幕浮窗透明度设置.exe」。" : "暂时无法切换简洁模式。");
+        return;
+      }
+      const changed = current.compact !== enabled;
+      current.compact = enabled;
+      current.view.compact(enabled);
+      current.view.opacity(current.opacity, "");
+      if (changed && enabled && current.desiredOpacity === 100) changeOpacity(current, -20);
+    } finally {
+      current.updatingCompact = false;
+    }
+  }
+
+  async function changeOpacity(current, change) {
+    if (session !== current || current.pip.closed) return;
+    current.desiredOpacity = change === 0 ? 100 :
+      Math.min(100, Math.max(35, current.desiredOpacity + change));
+    if (current.updatingOpacity) return;
+    current.updatingOpacity = true;
+    try {
+      while (session === current && !current.pip.closed && current.opacity !== current.desiredOpacity) {
+        const opacity = current.desiredOpacity;
+        const result = await sendWindowChange(current, { type: "subtitle-window-opacity", opacity });
+        if (session !== current || current.pip.closed) return;
+        if (!result?.ok) {
+          current.desiredOpacity = current.opacity;
+          current.view.opacity(current.opacity, result?.error === "setup"
+            ? "请先运行「字幕浮窗透明度设置.exe」。"
+            : result?.error === "window" ? "请点一下字幕浮窗，再调节透明度。" : "透明度暂时无法调节。");
+          return;
+        }
+        current.opacity = opacity;
+        current.view.opacity(opacity, "");
+      }
+    } finally {
+      current.updatingOpacity = false;
     }
   }
 

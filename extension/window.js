@@ -84,6 +84,12 @@
     }
     .title { font-weight: 650; color: #a6e5cf; white-space: nowrap; }
     .controls { display: flex; gap: 4px; align-items: center; }
+    .opacity { display: flex; gap: 2px; align-items: center; }
+    .opacity button { min-width: 24px; }
+    .opacity-value { min-width: 43px; font-variant-numeric: tabular-nums; }
+    .opacity-error { flex-basis: 100%; color: #f0c7a3; }
+    body[data-compact] header, body[data-compact] footer { display: none; }
+    body[data-compact] #lines { outline: none; }
     #lines {
       flex: 1 1 auto;
       min-height: 0;
@@ -180,10 +186,30 @@
     mode.addEventListener("change", () => actions.mode(mode.value));
 
     const playback = button("暂停", "播放或暂停视频", actions.playback);
+    const opacityGroup = create("div", "", { class: "opacity", role: "group", "aria-label": "窗口不透明度" });
+    const opacityValue = button("100%", "恢复不透明", () => actions.opacity(0));
+    opacityValue.className = "opacity-value";
+    opacityGroup.append(button("−", "降低不透明度（[）", () => actions.opacity(-5)),
+      opacityValue, button("+", "提高不透明度（]）", () => actions.opacity(5)));
+    doc.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.code === "KeyH" || event.key === "h" || event.key === "Escape" && doc.body.hasAttribute("data-compact")) {
+        if (event.repeat) return;
+        event.preventDefault();
+        actions.compact(event.key === "Escape" ? false : undefined);
+        return;
+      }
+      const lower = event.code === "BracketLeft" || event.key === "[";
+      const raise = event.code === "BracketRight" || event.key === "]";
+      if (!lower && !raise) return;
+      event.preventDefault();
+      actions.opacity(lower ? -5 : 5);
+    });
     controls.append(mode, button("A−", "缩小字幕", () => actions.font(-2)),
-      button("A+", "放大字幕", () => actions.font(2)), playback);
+      button("A+", "放大字幕", () => actions.font(2)), opacityGroup, playback,
+      button("简洁", "简洁模式（H，按 Esc 返回）", () => actions.compact(true)));
     header.append(title, controls);
-    const lines = create("main", "", { id: "lines", "aria-label": "当前字幕" });
+    const lines = create("main", "", { id: "lines", "aria-label": "当前字幕", tabindex: "-1" });
     const zh = create("p", "", { id: "zh", class: "line", lang: "zh" });
     const en = create("p", "", { id: "en", class: "line", lang: "en" });
     const hint = create("p", "正在连接字幕…", { id: "hint" });
@@ -192,11 +218,21 @@
     const status = create("span", "", { role: "status" });
     const translate = button("启用浏览器翻译", "启用浏览器翻译", actions.translate);
     translate.hidden = true;
-    footer.append(status, translate);
+    const opacityError = create("span", "", { class: "opacity-error", role: "status", hidden: "" });
+    footer.append(status, translate, opacityError);
     doc.body.append(header, lines, footer);
 
     return {
       font: (size) => { doc.documentElement.style.setProperty("--subtitle-size", `${size}px`); },
+      compact(enabled) {
+        doc.body.toggleAttribute("data-compact", enabled);
+        if (enabled) lines.focus({ preventScroll: true });
+      },
+      opacity(value, message) {
+        setText(opacityValue, `${value}%`);
+        setText(opacityError, message);
+        opacityError.hidden = !message;
+      },
       render(state) {
         doc.body.dataset.mode = state.mode;
         const showChinese = state.chinese && state.mode !== "en";
