@@ -14,6 +14,14 @@ internal static class SubtitleOpacityHost
     private const string HostName = "com.subtitle_float.opacity";
     private const string SetupTitle = "字幕浮窗透明度设置";
     private const string CompactMarker = "f0rest-1.youtube-subtitle-float.compact";
+    private const int WindowStyle = -16;
+    private const int ExtendedStyle = -20;
+    private const int CaptionStyle = 0x00C00000;
+    private const int NoRedirectionBitmap = 0x00200000;
+    private const int NonClientRenderingPolicy = 2;
+    private const int SystemBackdropType = 38;
+    private const int DisableNonClientRendering = 1;
+    private const int NoSystemBackdrop = 1;
     private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
 
     public sealed class Request
@@ -81,6 +89,18 @@ internal static class SubtitleOpacityHost
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLong(IntPtr window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    private static extern int SetWindowLong(IntPtr window, int index, int value);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
 
     [STAThread]
     public static int Main(string[] args)
@@ -196,10 +216,11 @@ internal static class SubtitleOpacityHost
 
     private static bool SetCompact(IntPtr window, Request request)
     {
-        bool marked = GetProp(window, CompactMarker) != IntPtr.Zero;
+        int savedFrame = GetProp(window, CompactMarker).ToInt32();
         if (!request.compact.Value)
         {
-            if (!marked) return true;
+            if (savedFrame == 0) return true;
+            SetCompactFrame(window, savedFrame, false);
             if (SetWindowRgn(window, IntPtr.Zero, true) == 0) return false;
             RemoveProp(window, CompactMarker);
             return true;
@@ -220,13 +241,54 @@ internal static class SubtitleOpacityHost
         int corner = (int)Math.Round(12 * scale);
         IntPtr region = CreateRoundRectRgn(left, top, right, bottom, corner, corner);
         if (region == IntPtr.Zero) return false;
-        bool ownsMarker = marked || SetProp(window, CompactMarker, new IntPtr(1));
-        if (ownsMarker && SetWindowRgn(window, region, true) != 0) return true;
+        bool entering = savedFrame == 0;
+        if (entering)
+        {
+            savedFrame = SaveFrame(window);
+            if (!SetProp(window, CompactMarker, new IntPtr(savedFrame)))
+            {
+                DeleteObject(region);
+                return false;
+            }
+            SetCompactFrame(window, savedFrame, true);
+        }
+        if (SetWindowRgn(window, region, true) != 0) return true;
 
         // Windows owns the region only after SetWindowRgn succeeds.
         DeleteObject(region);
-        if (ownsMarker && !marked) RemoveProp(window, CompactMarker);
+        if (entering)
+        {
+            SetCompactFrame(window, savedFrame, false);
+            RemoveProp(window, CompactMarker);
+        }
         return false;
+    }
+
+    private static int SaveFrame(IntPtr window)
+    {
+        int policy, backdrop;
+        if (DwmGetWindowAttribute(window, NonClientRenderingPolicy, out policy, sizeof(int)) != 0) policy = 0;
+        if (DwmGetWindowAttribute(window, SystemBackdropType, out backdrop, sizeof(int)) != 0) backdrop = 0;
+        return 1 | (GetWindowLong(window, WindowStyle) & CaptionStyle) |
+            (GetWindowLong(window, ExtendedStyle) & NoRedirectionBitmap) |
+            ((policy & 3) << 4) | ((backdrop & 7) << 8);
+    }
+
+    private static void SetCompactFrame(IntPtr window, int savedFrame, bool compact)
+    {
+        int style = GetWindowLong(window, WindowStyle);
+        int extendedStyle = GetWindowLong(window, ExtendedStyle);
+        int restoredStyle = compact ? 0 : savedFrame;
+        SetWindowLong(window, WindowStyle, (style & ~CaptionStyle) | (restoredStyle & CaptionStyle));
+        SetWindowLong(window, ExtendedStyle, (extendedStyle & ~NoRedirectionBitmap) | (restoredStyle & NoRedirectionBitmap));
+        const uint RefreshFrame = 0x0037; // Recalculate the frame in place without activation or z-order changes.
+        SetWindowPos(window, IntPtr.Zero, 0, 0, 0, 0, RefreshFrame);
+
+        // The DWM backdrop can retain the title bar's fill even when the window region clips it.
+        int policy = compact ? DisableNonClientRendering : (savedFrame >> 4) & 3;
+        int backdrop = compact ? NoSystemBackdrop : (savedFrame >> 8) & 7;
+        DwmSetWindowAttribute(window, NonClientRenderingPolicy, ref policy, sizeof(int));
+        DwmSetWindowAttribute(window, SystemBackdropType, ref backdrop, sizeof(int));
     }
 
     private static bool Matches(SubtitleWindow window, Request request)
