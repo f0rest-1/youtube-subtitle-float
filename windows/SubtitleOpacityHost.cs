@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -24,10 +25,14 @@ internal static class SubtitleOpacityHost
         public bool? compact { get; set; }
         public int innerWidth { get; set; }
         public int innerHeight { get; set; }
+        public bool drag { get; set; }
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
@@ -58,6 +63,24 @@ internal static class SubtitleOpacityHost
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr RemoveProp(IntPtr window, string name);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr window, uint flag);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr order, int x, int y, int width, int height, uint flags);
 
     [STAThread]
     public static int Main(string[] args)
@@ -113,7 +136,7 @@ internal static class SubtitleOpacityHost
             request.width < 1 || request.height < 1)
             return new { ok = false, error = "host" };
 
-        if (!request.compact.HasValue && (request.opacity < 35 || request.opacity > 100))
+        if (!request.drag && !request.compact.HasValue && (request.opacity < 35 || request.opacity > 100))
             return new { ok = false, error = "host" };
 
         var window = SubtitleOpacity.Describe(GetForegroundWindow());
@@ -124,11 +147,51 @@ internal static class SubtitleOpacityHost
             window = matches[0];
         }
 
+        if (request.drag)
+            return new { ok = DragWindow(window.Handle), error = "window" };
+
         if (request.compact.HasValue)
             return new { ok = SetCompact(window.Handle, request), error = "compact" };
 
         string error;
         return new { ok = SubtitleOpacity.SetOpacity(window, request.opacity, out error), error = error == null ? null : "host" };
+    }
+
+    private static bool DragWindow(IntPtr window)
+    {
+        const int SwapButton = 23;
+        const int LeftButton = 1;
+        const int RightButton = 2;
+        const uint RootWindow = 2;
+        const uint MoveOnly = 0x0215; // Keep size, z-order, activation and owner order.
+        int primaryButton = GetSystemMetrics(SwapButton) == 0 ? LeftButton : RightButton;
+        Rect windowBounds;
+        Point cursor;
+        if (GetProp(window, CompactMarker) == IntPtr.Zero ||
+            (GetAsyncKeyState(primaryButton) & 0x8000) == 0 || !GetCursorPos(out cursor) ||
+            GetAncestor(WindowFromPoint(cursor), RootWindow) != window ||
+            !GetWindowRect(window, out windowBounds))
+            return false;
+
+        // The cursor and native window use the same physical screen coordinates.
+        int gripX = cursor.X - windowBounds.Left;
+        int gripY = cursor.Y - windowBounds.Top;
+        int left = windowBounds.Left, top = windowBounds.Top;
+        var elapsed = Stopwatch.StartNew();
+        while ((GetAsyncKeyState(primaryButton) & 0x8000) != 0 &&
+               GetProp(window, CompactMarker) != IntPtr.Zero && elapsed.ElapsedMilliseconds < 60000)
+        {
+            if (!GetCursorPos(out cursor)) return false;
+            int nextLeft = cursor.X - gripX, nextTop = cursor.Y - gripY;
+            if (nextLeft != left || nextTop != top)
+            {
+                if (!SetWindowPos(window, IntPtr.Zero, nextLeft, nextTop, 0, 0, MoveOnly)) return false;
+                left = nextLeft;
+                top = nextTop;
+            }
+            Thread.Sleep(12);
+        }
+        return true;
     }
 
     private static bool SetCompact(IntPtr window, Request request)

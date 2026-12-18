@@ -89,7 +89,7 @@
     .opacity-value { min-width: 43px; font-variant-numeric: tabular-nums; }
     .opacity-error { flex-basis: 100%; color: #f0c7a3; }
     body[data-compact] header, body[data-compact] footer { display: none; }
-    body[data-compact] #lines { outline: none; }
+    body[data-compact] #lines { outline: none; cursor: move; user-select: none; }
     #lines {
       flex: 1 1 auto;
       min-height: 0;
@@ -210,6 +210,12 @@
       button("简洁", "简洁模式（H，按 Esc 返回）", () => actions.compact(true)));
     header.append(title, controls);
     const lines = create("main", "", { id: "lines", "aria-label": "当前字幕", tabindex: "-1" });
+    lines.addEventListener("pointerdown", (event) => {
+      if (!doc.body.hasAttribute("data-compact") || !event.isTrusted ||
+        event.pointerType !== "mouse" || event.button !== 0) return;
+      event.preventDefault();
+      actions.drag();
+    });
     const zh = create("p", "", { id: "zh", class: "line", lang: "zh" });
     const en = create("p", "", { id: "en", class: "line", lang: "en" });
     const hint = create("p", "正在连接字幕…", { id: "hint" });

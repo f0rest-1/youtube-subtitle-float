@@ -1,6 +1,7 @@
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const compactRequest = message?.type === "subtitle-window-compact";
-  if ((!compactRequest && message?.type !== "subtitle-window-opacity") || sender.frameId !== 0 ||
+  const dragRequest = message?.type === "subtitle-window-drag";
+  if ((!compactRequest && !dragRequest && message?.type !== "subtitle-window-opacity") || sender.frameId !== 0 ||
     !/^https:\/\/www\.(?:youtube\.com\/watch(?:\?|$)|bilibili\.com\/video\/)/.test(sender.url ?? "")) {
     return;
   }
@@ -13,7 +14,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
 
   const request = { title, width, height };
-  if (compactRequest) {
+  if (dragRequest) {
+    request.drag = true;
+  } else if (compactRequest) {
     if (typeof compact !== "boolean" || !Number.isInteger(innerWidth) || !Number.isInteger(innerHeight) ||
       innerWidth < 1 || innerHeight < 1 || innerWidth > width || innerHeight > height) {
       respond({ ok: false });

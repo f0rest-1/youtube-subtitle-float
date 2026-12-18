@@ -70,6 +70,7 @@
         translate: () => enableTranslator(current),
         opacity: (change) => changeOpacity(current, change),
         compact: (enabled) => setCompact(current, enabled ?? !current.compact),
+        drag: () => dragWindow(current),
       });
       session = current;
       launcher.active(true);
@@ -96,6 +97,16 @@
       height: current.pip.outerHeight,
       ...params,
     }).catch(() => ({ ok: false, error: "host" }));
+  }
+
+  async function dragWindow(current) {
+    if (session !== current || !current.compact || current.pip.closed || current.dragging) return;
+    current.dragging = true;
+    try {
+      await sendWindowChange(current, { type: "subtitle-window-drag" });
+    } finally {
+      current.dragging = false;
+    }
   }
 
   async function setCompact(current, enabled) {
